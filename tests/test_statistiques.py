@@ -142,3 +142,40 @@ async def test_sans_prix_pas_de_cout(hass, paris):
     await installer(hass, entree({CONF_PRODUCTION: False, CONF_PLAGES_HC: "", CONF_STATISTIQUES: True}), faux)
     await async_wait_recording_done(hass)
     assert await lire(hass, f"linky:{PRM}_cost", dt_util.parse_datetime("2026-10-01 00:00:00+00:00")) == []
+
+
+class EnedisCollecteRecente(FauxEnedis):
+    """Collecte horaire activée le « premier » jour : aucune courbe avant."""
+
+    def __init__(self, premier: date, dernier: date) -> None:
+        super().__init__(dernier)
+        self.premier = premier
+
+    async def appel(self, ressource, debut, fin, **extra):
+        if ressource.startswith("courbe") and debut < self.premier:
+            self.appels.append((ressource, debut, fin))
+            if fin <= self.premier:
+                return None
+            debut = self.premier
+        return await super().appel(ressource, debut, fin, **extra)
+
+
+async def test_collecte_activee_recemment(hass, paris):
+    # Premier import sur 30 jours, mais la courbe n'existe que depuis le 5 novembre
+    faux = EnedisCollecteRecente(date(2026, 11, 5), date(2026, 11, 9))
+    await installer(hass, entree({CONF_PRODUCTION: False, CONF_PLAGES_HC: "", CONF_STATISTIQUES: True}), faux)
+    await async_wait_recording_done(hass)
+    stats = await lire(hass, f"linky:{PRM}", dt_util.parse_datetime("2026-10-01 00:00:00+00:00"))
+    assert len(stats) == 5 * 24
+    assert dt_util.utc_from_timestamp(stats[0]["start"]) == dt_util.parse_datetime("2026-11-04 23:00:00+00:00")
+
+
+async def test_retard_recent_ne_laisse_pas_de_trou(hass, paris):
+    # Dernière heure connue : 6 novembre 23 h. Rien depuis : on attend, sans rien écrire.
+    fin = dt_util.parse_datetime("2026-11-06 22:00:00+00:00")
+    async_add_external_statistics(hass, metadata(PRM, False), [StatisticData(start=fin, state=1.0, sum=10.0)])
+    await async_wait_recording_done(hass)
+    faux = FauxEnedis(date(2026, 11, 6))
+    await installer(hass, entree({CONF_PRODUCTION: False, CONF_PLAGES_HC: "", CONF_STATISTIQUES: True}), faux)
+    await async_wait_recording_done(hass)
+    assert len(await lire(hass, f"linky:{PRM}", fin)) == 1

@@ -32,6 +32,9 @@ _LOGGER = logging.getLogger(__name__)
 
 # Premier import (aucune statistique existante) : on remonte 30 jours
 JOURS_INITIAUX = 30
+# Enedis peut publier avec quelques jours de retard. Une période vide plus ancienne que cela
+# (avant l'activation de la collecte horaire, panne…) ne se remplira plus : on la saute.
+RETARD_MAX_JOURS = 7
 
 
 def statistic_id(prm: str, production: bool) -> str:
@@ -149,7 +152,9 @@ async def async_mettre_a_jour(
         points = await lire_courbe(d1, d2)
         heures = cout_par_heure(points, derniere, *cout) if cout else par_heure(points, derniere)
         if not heures:
-            # Enedis n'a encore rien pour cette période : on s'arrête là, sans laisser de trou
+            if d2 <= aujourdhui - timedelta(days=RETARD_MAX_JOURS):
+                continue
+            # Période récente : les données peuvent encore arriver, on s'arrête là sans laisser de trou
             break
         for heure, wh in heures:
             somme += wh
