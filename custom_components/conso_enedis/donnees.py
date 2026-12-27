@@ -117,8 +117,20 @@ def parse_plages(texte: str | None) -> list[tuple[time, time]]:
     return plages
 
 
-def en_heures_creuses(moment: datetime, plages: list[tuple[time, time]]) -> bool:
-    """Vrai si l'instant tombe dans une plage creuse (les plages peuvent passer minuit)."""
+def en_ete(jour: date) -> bool:
+    """Saison d'été des heures creuses : du 1er avril au 31 octobre."""
+    return 4 <= jour.month <= 10
+
+
+def en_heures_creuses(
+    moment: datetime, plages: list[tuple[time, time]], plages_ete: list[tuple[time, time]] | None = None
+) -> bool:
+    """Vrai si l'instant tombe dans une plage creuse (les plages peuvent passer minuit).
+
+    « plages_ete » remplace « plages » en été ; sans elles, « plages » vaut toute l'année.
+    """
+    if plages_ete and en_ete(moment):
+        plages = plages_ete
     t = moment.time()
     for debut, fin in plages:
         if debut < fin:
@@ -130,13 +142,15 @@ def en_heures_creuses(moment: datetime, plages: list[tuple[time, time]]) -> bool
 
 
 def hp_hc_par_jour(
-    points: list[tuple[datetime, float, int]], plages: list[tuple[time, time]]
+    points: list[tuple[datetime, float, int]],
+    plages: list[tuple[time, time]],
+    plages_ete: list[tuple[time, time]] | None = None,
 ) -> dict[date, dict[str, float]]:
     """{jour: {"hp": kWh, "hc": kWh, "minutes": couverture}} à partir d'une courbe de charge."""
     resultat: dict[date, dict[str, float]] = {}
     for debut, wh, minutes in points:
         jour = resultat.setdefault(debut.date(), {"hp": 0.0, "hc": 0.0, "minutes": 0})
-        jour["hc" if en_heures_creuses(debut, plages) else "hp"] += wh / 1000
+        jour["hc" if en_heures_creuses(debut, plages, plages_ete) else "hp"] += wh / 1000
         jour["minutes"] += minutes
     return resultat
 

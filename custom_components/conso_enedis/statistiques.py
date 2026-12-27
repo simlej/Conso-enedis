@@ -79,6 +79,7 @@ def cout_par_heure(
     plages: list[tuple[time, time]],
     prix_hp: float,
     prix_hc: float,
+    plages_ete: list[tuple[time, time]] | None = None,
 ) -> list[tuple[datetime, float]]:
     """Comme par_heure, mais en euros : chaque intervalle de la courbe est compté au prix
     de sa plage (heure creuse si son début tombe dans une plage creuse)."""
@@ -86,7 +87,7 @@ def cout_par_heure(
     heures: dict[datetime, float] = {}
     for debut, wh, _minutes in points:
         heure = debut.replace(minute=0, second=0, microsecond=0, tzinfo=fuseau)
-        prix = prix_hc if en_heures_creuses(debut, plages) else prix_hp
+        prix = prix_hc if en_heures_creuses(debut, plages, plages_ete) else prix_hp
         heures[heure] = heures.get(heure, 0.0) + wh / 1000 * prix
     return sorted(
         (h, round(v, 5)) for h, v in heures.items() if apres is None or h > apres
@@ -131,11 +132,11 @@ async def async_mettre_a_jour(
     lire_courbe: Callable[[date, date], Awaitable[list[tuple[datetime, float, int]]]],
     tranches_max: int,
     jours_par_courbe: int,
-    cout: tuple[list[tuple[time, time]], float, float] | None = None,
+    cout: tuple[list[tuple[time, time]], float, float, list[tuple[time, time]]] | None = None,
 ) -> date | None:
     """Ajoute les heures manquantes jusqu'à hier. Retourne le dernier jour complet enregistré.
 
-    Avec « cout » = (plages HC, prix HP, prix HC), écrit la statistique de coût linky:<PRM>_cost
+    Avec « cout » = (plages HC, prix HP, prix HC, plages HC d'été), écrit la statistique de coût linky:<PRM>_cost
     au lieu de l'énergie (consommation seulement).
     """
     sid = statistic_id_cout(prm) if cout else statistic_id(prm, production)

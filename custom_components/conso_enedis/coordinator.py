@@ -25,6 +25,7 @@ from .api import (
 )
 from .const import (
     CONF_PLAGES_HC,
+    CONF_PLAGES_HC_ETE,
     CONF_PRIX_HC,
     CONF_PRIX_HP,
     CONF_PRODUCTION,
@@ -94,8 +95,8 @@ class ConsoEnedisCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return sens
 
     @property
-    def cout(self) -> tuple[list, float, float] | None:
-        """(plages HC, prix HP, prix HC) si un prix est renseigné, sinon None (pas de coût)."""
+    def cout(self) -> tuple[list, float, float, list] | None:
+        """(plages HC, prix HP, prix HC, plages HC d'été) si un prix est renseigné, sinon None (pas de coût)."""
         try:
             prix_hp = float(self.config_entry.options.get(CONF_PRIX_HP) or 0)
             prix_hc = float(self.config_entry.options.get(CONF_PRIX_HC) or 0)
@@ -104,7 +105,7 @@ class ConsoEnedisCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if prix_hp <= 0:
             return None
         # Sans plages ou sans prix HC : tout au prix HP (tarif base)
-        return (self.plages_hc, prix_hp, prix_hc if prix_hc > 0 and self.plages_hc else prix_hp)
+        return (self.plages_hc, prix_hp, prix_hc if prix_hc > 0 and self.plages_hc else prix_hp, self.plages_hc_ete)
 
     def _sid(self, sens: bool | str) -> str:
         return statistic_id_cout(self.client.prm) if sens == "cout" else statistic_id(self.client.prm, sens)
@@ -113,6 +114,14 @@ class ConsoEnedisCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def plages_hc(self) -> list:
         try:
             return parse_plages(self.config_entry.options.get(CONF_PLAGES_HC, ""))
+        except ValueError:
+            return []
+
+    @property
+    def plages_hc_ete(self) -> list:
+        """Plages d'avril à octobre ; vide = les mêmes toute l'année."""
+        try:
+            return parse_plages(self.config_entry.options.get(CONF_PLAGES_HC_ETE, ""))
         except ValueError:
             return []
 
@@ -175,6 +184,8 @@ class ConsoEnedisCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         aujourdhui = dt_util.now().date()
         hier = aujourdhui - timedelta(days=1)
         plages_txt = self.config_entry.options.get(CONF_PLAGES_HC, "")
+        if ete_txt := self.config_entry.options.get(CONF_PLAGES_HC_ETE, ""):
+            plages_txt = f"{plages_txt} | été {ete_txt}"
 
         # Plages HC modifiées : la répartition déjà calculée n'est plus bonne
         if data.get("plages", "") != plages_txt:
@@ -260,7 +271,7 @@ class ConsoEnedisCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Les jours les plus récents d'abord (hier est le plus utile)
         for d1, d2 in sorted(tranches(a_lire, JOURS_PAR_COURBE), reverse=True)[:TRANCHES_MAX]:
             points = await self._async_courbe(COURBE_CONSO, d1, d2)
-            for jour, valeurs in hp_hc_par_jour(points, plages).items():
+            for jour, valeurs in hp_hc_par_jour(points, plages, self.plages_hc_ete).items():
                 if d1 <= jour < d2:
                     data["hphc"][jour] = {k: round(v, 4) for k, v in valeurs.items()}
 

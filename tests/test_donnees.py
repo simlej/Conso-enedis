@@ -103,3 +103,15 @@ def test_tranches_de_7_jours():
         (date(2026, 11, 8), date(2026, 11, 10)),
         (date(2026, 11, 12), date(2026, 11, 13)),
     ]
+
+
+def test_heures_creuses_ete_hiver():
+    hiver = parse_plages("14:28-16:28; 23:58-05:58")
+    ete = parse_plages("14:58-17:58; 23:58-04:58")
+    # 17 h : creux en été seulement. 5 h : creux en hiver seulement.
+    assert en_heures_creuses(datetime(2026, 10, 31, 17, 0), hiver, ete)
+    assert not en_heures_creuses(datetime(2026, 11, 1, 17, 0), hiver, ete)
+    assert en_heures_creuses(datetime(2026, 3, 31, 5, 0), hiver, ete)
+    assert not en_heures_creuses(datetime(2026, 4, 1, 5, 0), hiver, ete)
+    # Sans plages d'été, celles d'hiver valent toute l'année
+    assert en_heures_creuses(datetime(2026, 7, 1, 5, 0), hiver, [])
