@@ -30,8 +30,6 @@ from .donnees import en_heures_creuses, tranches
 
 _LOGGER = logging.getLogger(__name__)
 
-# Premier import (aucune statistique existante) : on remonte 30 jours
-JOURS_INITIAUX = 30
 
 
 def statistic_id(prm: str, production: bool) -> str:
@@ -76,6 +74,7 @@ def cout_par_heure(
     plages: list[tuple[time, time]],
     prix_hp: float,
     prix_hc: float,
+    plages_ete: list[tuple[time, time]] | None = None,
 ) -> list[tuple[datetime, float]]:
     """Comme par_heure, mais en euros : chaque intervalle de la courbe est compté au prix
     de sa plage (heure creuse si son début tombe dans une plage creuse)."""
@@ -83,7 +82,7 @@ def cout_par_heure(
     heures: dict[datetime, float] = {}
     for debut, wh, _minutes in points:
         heure = debut.replace(minute=0, second=0, microsecond=0, tzinfo=fuseau)
-        prix = prix_hc if en_heures_creuses(debut, plages) else prix_hp
+        prix = prix_hc if en_heures_creuses(debut, plages, plages_ete) else prix_hp
         heures[heure] = heures.get(heure, 0.0) + wh / 1000 * prix
     return sorted(
         (h, round(v, 5)) for h, v in heures.items() if apres is None or h > apres
@@ -125,37 +124,41 @@ async def async_mettre_a_jour(
     prm: str,
     production: bool,
     aujourdhui: date,
-    lire_courbe: Callable[[date, date], Awaitable[list[tuple[datetime, float, int]]]],
+    lire_courbe: Callable[[date, date], Awaitable[tuple[list[tuple[datetime, float, int]], bool]]],
+    premier_jour: date,
     tranches_max: int,
     jours_par_courbe: int,
-    cout: tuple[list[tuple[time, time]], float, float] | None = None,
+    cout: tuple[list[tuple[time, time]], float, float, list[tuple[time, time]]] | None = None,
 ) -> date | None:
     """Ajoute les heures manquantes jusqu'à hier. Retourne le dernier jour complet enregistré.
 
-    Avec « cout » = (plages HC, prix HP, prix HC), écrit la statistique de coût linky:<PRM>_cost
+    « lire_courbe » retourne les points et un booléen : faux si la suite n'est pas encore connue,
+    auquel cas on s'arrête là pour ne pas laisser de trou. « premier_jour » : début du premier import.
+
+    Avec « cout » = (plages HC, prix HP, prix HC, plages HC d'été), écrit la statistique de coût linky:<PRM>_cost
     au lieu de l'énergie (consommation seulement).
     """
     sid = statistic_id_cout(prm) if cout else statistic_id(prm, production)
     derniere, somme = await async_derniere(hass, sid)
 
-    debut = (derniere + timedelta(hours=1)).date() if derniere else aujourdhui - timedelta(days=JOURS_INITIAUX)
+    debut = (derniere + timedelta(hours=1)).date() if derniere else premier_jour
     if debut >= aujourdhui:
-        return aujourdhui - timedelta(days=1)
+        return aujourdhui - timedelta(days=1) if derniere else None
 
     jours = [debut + timedelta(days=n) for n in range((aujourdhui - debut).days)]
     nouvelles: list[StatisticData] = []
     dernier_jour: date | None = None
     for d1, d2 in tranches(jours, jours_par_courbe)[:tranches_max]:
-        points = await lire_courbe(d1, d2)
+        points, complet = await lire_courbe(d1, d2)
         heures = cout_par_heure(points, derniere, *cout) if cout else par_heure(points, derniere)
-        if not heures:
-            # Enedis n'a encore rien pour cette période : on s'arrête là, sans laisser de trou
-            break
         for heure, wh in heures:
             somme += wh
             nouvelles.append(StatisticData(start=heure, state=wh, sum=round(somme, 5 if cout else 3)))
-        derniere = heures[-1][0]
-        dernier_jour = derniere.date() if derniere.hour == 23 else derniere.date() - timedelta(days=1)
+        if heures:
+            derniere = heures[-1][0]
+            dernier_jour = derniere.date() if derniere.hour == 23 else derniere.date() - timedelta(days=1)
+        if not complet:
+            break
 
     if nouvelles:
         async_add_external_statistics(hass, metadata_cout(prm) if cout else metadata(prm, production), nouvelles)

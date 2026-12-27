@@ -39,6 +39,7 @@ from .api import (
 )
 from .const import (
     CONF_PLAGES_HC,
+    CONF_PLAGES_HC_ETE,
     CONF_PRIX_HC,
     CONF_PRIX_HP,
     CONF_PRM,
@@ -171,15 +172,20 @@ class ConsoEnedisOptionsFlow(OptionsFlow):
         errors: dict[str, str] = {}
         if user_input is not None:
             plages = (user_input.get(CONF_PLAGES_HC) or "").strip()
-            try:
-                parse_plages(plages)
-            except ValueError:
-                errors[CONF_PLAGES_HC] = "invalid_plages"
-            else:
+            plages_ete = (user_input.get(CONF_PLAGES_HC_ETE) or "").strip()
+            for cle, texte in ((CONF_PLAGES_HC, plages), (CONF_PLAGES_HC_ETE, plages_ete)):
+                try:
+                    parse_plages(texte)
+                except ValueError:
+                    errors[cle] = "invalid_plages"
+            if plages_ete and not plages and not errors:
+                errors[CONF_PLAGES_HC] = "plages_hiver_manquantes"
+            if not errors:
                 return self.async_create_entry(
                     data={
                         CONF_PRODUCTION: user_input[CONF_PRODUCTION],
                         CONF_PLAGES_HC: plages,
+                        CONF_PLAGES_HC_ETE: plages_ete,
                         CONF_STATISTIQUES: user_input.get(CONF_STATISTIQUES, False),
                         CONF_PRIX_HP: float(user_input.get(CONF_PRIX_HP) or 0),
                         CONF_PRIX_HC: float(user_input.get(CONF_PRIX_HC) or 0),
@@ -194,6 +200,9 @@ class ConsoEnedisOptionsFlow(OptionsFlow):
                 ): BooleanSelector(),
                 vol.Optional(
                     CONF_PLAGES_HC, description={"suggested_value": options.get(CONF_PLAGES_HC, "")}
+                ): TextSelector(),
+                vol.Optional(
+                    CONF_PLAGES_HC_ETE, description={"suggested_value": options.get(CONF_PLAGES_HC_ETE, "")}
                 ): TextSelector(),
                 vol.Optional(
                     CONF_PRIX_HP, description={"suggested_value": options.get(CONF_PRIX_HP) or None}

@@ -22,7 +22,7 @@ from custom_components.conso_enedis.const import (
 )
 from custom_components.conso_enedis.statistiques import metadata, par_heure
 
-from .test_integration import PRM, FauxEnedis, entree, installer
+from .test_integration import PRM, FauxEnedis, entree, installer, relire
 
 
 @pytest.fixture
@@ -48,18 +48,24 @@ async def test_par_heure(hass, paris):
     assert par_heure(points, heures[0][0]) == heures[1:]
 
 
-async def test_premier_import_30_jours(hass, paris):
+async def test_premier_import_7_jours(hass, paris):
     faux = FauxEnedis(date(2026, 11, 9))
     await installer(hass, entree({CONF_PRODUCTION: True, CONF_PLAGES_HC: "", CONF_STATISTIQUES: True}), faux)
     await async_wait_recording_done(hass)
 
     conso = await lire(hass, f"linky:{PRM}", dt_util.parse_datetime("2026-10-01 00:00:00+00:00"))
-    # 1000 W en continu = 1000 Wh par heure ; 30 jours ramenés en 5 tranches de 7 jours au plus
+    # 1000 W en continu = 1000 Wh par heure ; une seule requête, donc 7 jours
+    assert len(conso) == 7 * 24
     assert conso[0]["state"] == pytest.approx(1000)
-    assert dt_util.utc_from_timestamp(conso[0]["start"]) == dt_util.parse_datetime("2026-10-10 22:00:00+00:00")
+    assert dt_util.utc_from_timestamp(conso[0]["start"]) == dt_util.parse_datetime("2026-11-02 23:00:00+00:00")
     assert conso[-1]["sum"] == pytest.approx(len(conso) * 1000)
+    # L'injection attend le lendemain
+    await relire(hass, paris, faux, "2026-11-11 09:00:00+01:00", date(2026, 11, 10))
+    await async_wait_recording_done(hass)
     prod = await lire(hass, f"linky_prod:{PRM}", dt_util.parse_datetime("2026-10-01 00:00:00+00:00"))
-    assert len(prod) == len(conso)
+    assert len(prod) == 7 * 24
+    conso = await lire(hass, f"linky:{PRM}", dt_util.parse_datetime("2026-10-01 00:00:00+00:00"))
+    assert len(conso) == 8 * 24
 
 
 async def test_reprise_apres_ha_linky(hass, paris):
@@ -75,21 +81,23 @@ async def test_reprise_apres_ha_linky(hass, paris):
     await async_wait_recording_done(hass)
 
     courbes = [a for a in faux.appels if a[0] == "courbe_de_charge_consommation"]
-    assert courbes == [("courbe_de_charge_consommation", date(2026, 11, 9), date(2026, 11, 10))]
+    assert courbes == [("courbe_de_charge_consommation", date(2026, 11, 3), date(2026, 11, 10))]
     stats = await lire(hass, f"linky:{PRM}", fin_ha_linky)
     assert len(stats) == 25  # l'heure d'ha-linky + les 24 heures du 9 novembre
     assert stats[1]["sum"] == pytest.approx(5_001_000)
     assert stats[-1]["sum"] == pytest.approx(5_024_000)
 
 
-async def test_a_jour_aucun_appel_de_courbe(hass, paris):
+async def test_a_jour_rien_n_est_reecrit(hass, paris):
     fin = dt_util.parse_datetime("2026-11-09 22:00:00+00:00")  # 9 novembre 23 h : déjà à jour
     async_add_external_statistics(hass, metadata(PRM, False), [StatisticData(start=fin, state=1.0, sum=10.0)])
     await async_wait_recording_done(hass)
     faux = FauxEnedis(date(2026, 11, 9))
     with patch("custom_components.conso_enedis.api.ConsoApiClient.async_get", new_callable=AsyncMock, side_effect=faux.appel):
         await installer(hass, entree({CONF_PRODUCTION: False, CONF_PLAGES_HC: "", CONF_STATISTIQUES: True}), faux)
-    assert not [a for a in faux.appels if a[0].startswith("courbe")]
+    await async_wait_recording_done(hass)
+    stats = await lire(hass, f"linky:{PRM}", fin)
+    assert [s["sum"] for s in stats] == [10.0]
 
 
 async def test_cout_hp_hc(hass, paris):
@@ -110,7 +118,7 @@ async def test_cout_hp_hc(hass, paris):
     assert par_heure_locale[12] == pytest.approx(0.2)
     assert par_heure_locale[22] == pytest.approx(0.1)
     assert cout[-1]["sum"] - cout[0]["sum"] + cout[0]["state"] == pytest.approx(8 * 0.1 + 16 * 0.2)
-    # Même période que l'énergie : premier import sur 30 jours
+    # Même période que l'énergie : premier import sur 7 jours
     conso = await lire(hass, f"linky:{PRM}", dt_util.parse_datetime("2026-10-01 00:00:00+00:00"))
     tout = await lire(hass, f"linky:{PRM}_cost", dt_util.parse_datetime("2026-10-01 00:00:00+00:00"))
     assert len(tout) == len(conso)
@@ -142,3 +150,57 @@ async def test_sans_prix_pas_de_cout(hass, paris):
     await installer(hass, entree({CONF_PRODUCTION: False, CONF_PLAGES_HC: "", CONF_STATISTIQUES: True}), faux)
     await async_wait_recording_done(hass)
     assert await lire(hass, f"linky:{PRM}_cost", dt_util.parse_datetime("2026-10-01 00:00:00+00:00")) == []
+
+
+class EnedisCollecteRecente(FauxEnedis):
+    """Collecte horaire activée le « premier » jour : aucune courbe avant."""
+
+    def __init__(self, premier: date, dernier: date) -> None:
+        super().__init__(dernier)
+        self.premier = premier
+
+    async def appel(self, ressource, debut, fin, **extra):
+        if ressource.startswith("courbe") and debut < self.premier:
+            self.appels.append((ressource, debut, fin))
+            if fin <= self.premier:
+                return None
+            debut = self.premier
+        return await super().appel(ressource, debut, fin, **extra)
+
+
+async def test_collecte_activee_recemment(hass, paris):
+    # La courbe n'existe que depuis le 5 novembre : l'import commence là, sans attendre
+    faux = EnedisCollecteRecente(date(2026, 11, 5), date(2026, 11, 9))
+    await installer(hass, entree({CONF_PRODUCTION: False, CONF_PLAGES_HC: "", CONF_STATISTIQUES: True}), faux)
+    await async_wait_recording_done(hass)
+    stats = await lire(hass, f"linky:{PRM}", dt_util.parse_datetime("2026-10-01 00:00:00+00:00"))
+    assert len(stats) == 5 * 24
+    assert dt_util.utc_from_timestamp(stats[0]["start"]) == dt_util.parse_datetime("2026-11-04 23:00:00+00:00")
+
+
+async def test_retard_recent_ne_laisse_pas_de_trou(hass, paris):
+    # Dernière heure connue : 6 novembre 23 h. Rien depuis : on attend, sans rien écrire.
+    fin = dt_util.parse_datetime("2026-11-06 22:00:00+00:00")
+    async_add_external_statistics(hass, metadata(PRM, False), [StatisticData(start=fin, state=1.0, sum=10.0)])
+    await async_wait_recording_done(hass)
+    faux = FauxEnedis(date(2026, 11, 6))
+    await installer(hass, entree({CONF_PRODUCTION: False, CONF_PLAGES_HC: "", CONF_STATISTIQUES: True}), faux)
+    await async_wait_recording_done(hass)
+    assert len(await lire(hass, f"linky:{PRM}", fin)) == 1
+
+
+async def test_absence_puis_rattrapage(hass, paris):
+    """Trois semaines d'arrêt : rattrapées en quelques jours, dans l'ordre et sans trou."""
+    fin = dt_util.parse_datetime("2026-10-19 21:00:00+00:00")  # 19 octobre 23 h
+    async_add_external_statistics(hass, metadata(PRM, False), [StatisticData(start=fin, state=1.0, sum=0.0)])
+    await async_wait_recording_done(hass)
+    faux = FauxEnedis(date(2026, 11, 9))
+    await installer(hass, entree({CONF_PRODUCTION: False, CONF_PLAGES_HC: "", CONF_STATISTIQUES: True}), faux)
+    for jour in (11, 12):
+        appels = await relire(hass, paris, faux, f"2026-11-{jour} 09:00:00+01:00", date(2026, 11, jour - 1))
+        assert len(appels) <= 3
+        await async_wait_recording_done(hass)
+    stats = await lire(hass, f"linky:{PRM}", fin)
+    # Du 20 octobre au 11 novembre : 23 jours, plus l'heure de départ (le changement d'heure compte 24 h)
+    assert len(stats) == 23 * 24 + 1
+    assert stats[-1]["sum"] == pytest.approx(23 * 24 * 1000)

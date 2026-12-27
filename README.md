@@ -1,5 +1,9 @@
 # Conso Enedis
 
+> Fork de [frederic76430/Conso-enedis](https://github.com/frederic76430/Conso-enedis) (licence MIT). En plus :
+> heures creuses d'été et d'hiver, capteurs de coût du jour et du mois, et un import qui ne reste plus
+> bloqué quand les premières semaines sont vides.
+
 Intégration Home Assistant qui lit les données de votre compteur **Linky** chez Enedis
 (consommation, injection, puissance maximale, heures pleines / creuses) et les expose
 en **capteurs**.
@@ -14,7 +18,7 @@ aux particuliers. C'est la même passerelle que l'add-on
 
 ## Installation
 
-1. HACS → ⋮ → **Dépôts personnalisés** → `https://github.com/frederic76430/conso-enedis`, type **Intégration**.
+1. HACS → ⋮ → **Dépôts personnalisés** → `https://github.com/simlej/Conso-enedis`, type **Intégration**.
 2. Installez **Conso Enedis**, puis redémarrez Home Assistant.
 3. Paramètres → Appareils et services → **Ajouter une intégration** → *Conso Enedis*.
 4. Collez votre jeton Conso API (obtenu sur [conso.boris.sh](https://conso.boris.sh) après avoir donné votre accord sur votre espace client Enedis).
@@ -24,11 +28,12 @@ aux particuliers. C'est la même passerelle que l'add-on
 - **J'injecte sur le réseau** : ajoute les capteurs d'injection (panneaux solaires).
 - **Plages d'heures creuses** : par exemple `22:00-06:00` ou `01:30-07:30; 12:30-14:30`.
   La courbe de charge par demi-heure est alors répartie entre heures pleines et heures creuses.
+- **Plages d'heures creuses d'été** : à remplir seulement si les horaires changent du 1er avril au 31 octobre.
 - **Statistiques du tableau Énergie** : écrit, heure par heure, les statistiques
   `linky:<PRM>` (consommation) et `linky_prod:<PRM>` (injection), en Wh, **avec les mêmes
   identifiants qu'ha-linky**. L'import reprend exactement là où s'arrête la dernière
   statistique enregistrée : le tableau Énergie et les cartes qui lisent ces statistiques
-  continuent sans rien changer. Au premier import sans historique, 30 jours sont récupérés.
+  continuent sans rien changer. Au premier import sans historique, 7 jours sont récupérés.
 
 ## Capteurs
 
@@ -38,6 +43,7 @@ aux particuliers. C'est la même passerelle que l'add-on
 | Consommation mois / mois dernier / année | sommes des jours publiés |
 | Injection jour / mois / mois dernier / année | si l'option est activée |
 | Heures pleines / creuses jour et mois | si des plages sont renseignées |
+| Coût jour / mois | en €, si un prix est renseigné, abonnement non compris ; au prix actuel des options |
 | Puissance max jour | en kVA, attribut `heure` |
 | Dernière lecture | date de la dernière relecture réussie |
 
@@ -62,7 +68,7 @@ cette statistique de coût, comme ha-linky :
 
 Chaque demi-heure de la courbe de charge est comptée au prix HP ou HC selon les plages
 d'heures creuses. Si ha-linky écrivait déjà `linky:<PRM>_cost`, la suite reprend là où il
-s'est arrêté ; sinon les 30 derniers jours sont calculés. Un changement de prix ne vaut que
+s'est arrêté ; sinon les jours en mémoire sont calculés. Un changement de prix ne vaut que
 pour les heures écrites ensuite (l'historique garde l'ancien prix, ce qui est voulu).
 Le prix ne comprend pas l'abonnement.
 
@@ -71,9 +77,20 @@ statistiques ont plus de 2 jours de retard, ce qui n'arrive plus.
 
 ## Appels à la passerelle
 
-Relecture à 7 h, 10 h, 14 h et 19 h (minute tirée au hasard), **seulement si des
-données manquent** : en général 4 à 5 appels par jour, aucun après un redémarrage
-(les données sont gardées sur disque).
+Conso API demande [une requête par jour et par compteur, 2 à 3 au maximum](https://conso.boris.sh/blocage-ip),
+sous peine de blocage de l'adresse IP. L'intégration s'y tient, avec un plafond de **3 requêtes par jour**
+qu'elle ne dépasse jamais, même après des redémarrages :
+
+- **1 requête un jour normal**, entre 8 h 30 et 10 h, à un instant tiré au hasard : la courbe de charge,
+  dont tout le reste est déduit (total du jour, heures pleines et creuses, coût) ;
+- 1 de plus une fois par semaine, pour la puissance maximale ;
+- 1 nouvel essai entre 13 h et 15 h si les données d'hier manquent, puis on attend le lendemain.
+
+L'historique ne remonte donc qu'à 7 jours pour la courbe et le tableau Énergie, et au 1er janvier pour
+les totaux. Avec l'injection, il faut 2 requêtes par jour, et deux jours pour tout récupérer au départ.
+
+Si l'adresse IP est partagée entre plusieurs clients (CGNAT, fréquent en 4G et avec Starlink), un blocage
+peut venir de quelqu'un d'autre.
 
 ## Licence
 
