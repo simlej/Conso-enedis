@@ -47,6 +47,12 @@ aux particuliers. C'est la même passerelle que l'add-on
 | Puissance max jour | en kVA, attribut `heure` |
 | Dernière lecture | date de la dernière relecture réussie |
 
+## Service pour un tableau de bord
+
+`conso_enedis.lire_journees` retourne les derniers jours (kWh, heures pleines et creuses, coût, courbe par
+demi-heure) et le mois d'hier. Il lit la mémoire et ne fait aucune requête à Conso API. Si le détail manque pour
+une partie du mois, son coût est estimé au prix moyen des autres jours (`estime: true`).
+
 ## Remplacer ha-linky
 
 1. Cochez **Statistiques du tableau Énergie** dans les options.
