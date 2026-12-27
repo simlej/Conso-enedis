@@ -1,5 +1,9 @@
 # Conso Enedis
 
+> Fork de [frederic76430/Conso-enedis](https://github.com/frederic76430/Conso-enedis) (licence MIT). En plus :
+> heures creuses d'été et d'hiver, capteurs de coût du jour et du mois, et un import qui ne reste plus
+> bloqué quand les premières semaines sont vides.
+
 Intégration Home Assistant qui lit les données de votre compteur **Linky** chez Enedis
 (consommation, injection, puissance maximale, heures pleines / creuses) et les expose
 en **capteurs**.
@@ -14,7 +18,7 @@ aux particuliers. C'est la même passerelle que l'add-on
 
 ## Installation
 
-1. HACS → ⋮ → **Dépôts personnalisés** → `https://github.com/frederic76430/conso-enedis`, type **Intégration**.
+1. HACS → ⋮ → **Dépôts personnalisés** → `https://github.com/simlej/Conso-enedis`, type **Intégration**.
 2. Installez **Conso Enedis**, puis redémarrez Home Assistant.
 3. Paramètres → Appareils et services → **Ajouter une intégration** → *Conso Enedis*.
 4. Collez votre jeton Conso API (obtenu sur [conso.boris.sh](https://conso.boris.sh) après avoir donné votre accord sur votre espace client Enedis).
@@ -24,6 +28,7 @@ aux particuliers. C'est la même passerelle que l'add-on
 - **J'injecte sur le réseau** : ajoute les capteurs d'injection (panneaux solaires).
 - **Plages d'heures creuses** : par exemple `22:00-06:00` ou `01:30-07:30; 12:30-14:30`.
   La courbe de charge par demi-heure est alors répartie entre heures pleines et heures creuses.
+- **Plages d'heures creuses d'été** : à remplir seulement si les horaires changent du 1er avril au 31 octobre.
 - **Statistiques du tableau Énergie** : écrit, heure par heure, les statistiques
   `linky:<PRM>` (consommation) et `linky_prod:<PRM>` (injection), en Wh, **avec les mêmes
   identifiants qu'ha-linky**. L'import reprend exactement là où s'arrête la dernière
@@ -38,6 +43,7 @@ aux particuliers. C'est la même passerelle que l'add-on
 | Consommation mois / mois dernier / année | sommes des jours publiés |
 | Injection jour / mois / mois dernier / année | si l'option est activée |
 | Heures pleines / creuses jour et mois | si des plages sont renseignées |
+| Coût jour / mois | en €, si un prix est renseigné, abonnement non compris ; au prix actuel des options |
 | Puissance max jour | en kVA, attribut `heure` |
 | Dernière lecture | date de la dernière relecture réussie |
 
