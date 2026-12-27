@@ -77,9 +77,12 @@ statistiques ont plus de 2 jours de retard, ce qui n'arrive plus.
 
 ## Appels à la passerelle
 
-Relecture à 7 h, 10 h, 14 h et 19 h (minute tirée au hasard), **seulement si des
-données manquent** : en général 4 à 5 appels par jour, aucun après un redémarrage
-(les données sont gardées sur disque).
+Selon les conseils de Conso API : **une relecture par jour**, entre 8 h 30 et 10 h, à un instant
+tiré au hasard. S'il manque des données, un seul nouvel essai entre 13 h et 15 h, puis on attend
+le lendemain. Un redémarrage ne provoque pas de nouvel appel si la lecture du jour est faite.
+
+Une relecture compte en général 3 requêtes (consommation, puissance maximale, courbe de charge),
+5 avec l'injection. La première, qui remonte plusieurs semaines, en demande une dizaine.
 
 ## Licence
 

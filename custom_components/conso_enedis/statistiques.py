@@ -26,15 +26,13 @@ from homeassistant.components.recorder.statistics import (
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
+from .const import RETARD_MAX_JOURS
 from .donnees import en_heures_creuses, tranches
 
 _LOGGER = logging.getLogger(__name__)
 
 # Premier import (aucune statistique existante) : on remonte 30 jours
 JOURS_INITIAUX = 30
-# Enedis peut publier avec quelques jours de retard. Une période vide plus ancienne que cela
-# (avant l'activation de la collecte horaire, panne…) ne se remplira plus : on la saute.
-RETARD_MAX_JOURS = 7
 
 
 def statistic_id(prm: str, production: bool) -> str:
@@ -153,6 +151,7 @@ async def async_mettre_a_jour(
         points = await lire_courbe(d1, d2)
         heures = cout_par_heure(points, derniere, *cout) if cout else par_heure(points, derniere)
         if not heures:
+            # Période vide et ancienne : elle ne se remplira plus, on la saute
             if d2 <= aujourdhui - timedelta(days=RETARD_MAX_JOURS):
                 continue
             # Période récente : les données peuvent encore arriver, on s'arrête là sans laisser de trou

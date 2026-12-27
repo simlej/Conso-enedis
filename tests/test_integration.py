@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
+from homeassistant.components.recorder import get_instance
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
@@ -146,11 +147,11 @@ async def test_donnees_en_retard_puis_relecture(hass, paris):
 
     faux.dernier = date(2026, 11, 9)
     with patch("custom_components.conso_enedis.api.ConsoApiClient.async_get", new_callable=AsyncMock, side_effect=faux.appel):
-        paris.move_to("2026-11-10 10:59:30+01:00")
+        paris.move_to("2026-11-10 15:00:00+01:00")
         async_fire_time_changed(hass)
         await hass.async_block_till_done()
-        for minute in range(60):
-            async_fire_time_changed(hass, dt_util.parse_datetime("2026-11-10 10:00:00+01:00") + timedelta(minutes=minute))
+        for minute in range(121):
+            async_fire_time_changed(hass, dt_util.parse_datetime("2026-11-10 13:00:00+01:00") + timedelta(minutes=minute))
             await hass.async_block_till_done()
     assert etat(hass, "consommation_jour").attributes["date"] == "2026-11-09"
 
@@ -264,3 +265,32 @@ async def test_couts_tarif_base_ou_sans_prix(hass, paris):
 async def test_pas_de_capteur_de_cout_sans_prix(hass, paris):
     await installer(hass, entree(), FauxEnedis(date(2026, 11, 9)))
     assert etat(hass, "cout_jour") is None
+
+
+async def test_trois_appels_un_jour_normal(hass, paris):
+    options = {CONF_PRODUCTION: False, CONF_PLAGES_HC: "22:00-06:00", "statistiques": True, "prix_hp": 0.2, "prix_hc": 0.1}
+    faux = FauxEnedis(date(2026, 11, 9))
+    await installer(hass, entree(options), faux)
+    await get_instance(hass).async_block_till_done()
+    coordinator = hass.config_entries.async_entries(DOMAIN)[0].runtime_data
+    faux.dernier = date(2026, 11, 10)
+    faux.appels.clear()
+    with patch("custom_components.conso_enedis.api.ConsoApiClient.async_get", new_callable=AsyncMock, side_effect=faux.appel):
+        paris.move_to("2026-11-11 09:00:00+01:00")
+        await coordinator.async_refresh()
+        await coordinator.async_refresh()  # second essai : tout est déjà là
+    assert sorted(a[0] for a in faux.appels) == [
+        "consommation_quotidienne", "courbe_de_charge_consommation", "puissance_conso_max_quotidienne"
+    ]
+
+
+async def test_redemarrage_le_meme_jour_sans_donnees_d_hier(hass, paris, hass_storage):
+    faux = FauxEnedis(date(2026, 11, 8))  # hier n'est pas publié
+    entry = entree()
+    await installer(hass, entry, faux)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    nb = len(faux.appels)
+    with patch("custom_components.conso_enedis.api.ConsoApiClient.async_get", new_callable=AsyncMock, side_effect=faux.appel):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert len(faux.appels) == nb

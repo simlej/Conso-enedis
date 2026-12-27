@@ -18,9 +18,16 @@ CONF_STATISTIQUES = "statistiques"
 CONF_PRIX_HP = "prix_hp"
 CONF_PRIX_HC = "prix_hc"
 
-# Heures de relecture (heure locale). Enedis publie les données de la veille dans la
-# matinée : la première relecture suffit en général, les suivantes rattrapent les retards.
-HEURES_RELECTURE = (7, 10, 14, 19)
+# Relectures (heure locale), selon les conseils de Conso API : une par jour entre 6 h et 10 h,
+# à une heure peu précise, et un seul nouvel essai en début d'après-midi s'il manque des données.
+# (heure, minute de début, durée en minutes) : l'instant exact est tiré au hasard dans la fenêtre.
+FENETRES_RELECTURE = ((8, 30, 90), (13, 0, 120))
+# Avant cette heure, les données de la veille ne sont en général pas encore publiées
+HEURE_PUBLICATION = 8
+
+# Enedis peut publier avec quelques jours de retard. Un jour vide plus ancien que cela
+# (avant l'activation de la collecte horaire, panne…) ne se remplira plus.
+RETARD_MAX_JOURS = 7
 
 # Une courbe de charge se demande par tranches de 7 jours au maximum (limite Enedis).
 JOURS_PAR_COURBE = 7

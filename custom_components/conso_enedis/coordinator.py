@@ -10,7 +10,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.storage import Store
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .api import (
@@ -31,7 +31,9 @@ from .const import (
     CONF_PRODUCTION,
     CONF_STATISTIQUES,
     DOMAIN,
+    HEURE_PUBLICATION,
     JOURS_PAR_COURBE,
+    RETARD_MAX_JOURS,
     STORAGE_VERSION,
     TRANCHES_MAX,
 )
@@ -76,6 +78,8 @@ class ConsoEnedisCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._stats_jusqua: dict[bool | str, date | None] = {}
         # Courbes déjà lues pendant cette relecture : {ressource: {jour: [points]}}
         self._courbes: dict[str, dict[date, list]] = {}
+        # Jours anciens pour lesquels Enedis n'a aucune courbe : inutile de les redemander
+        self._vides: dict[str, set[date]] = {}
 
     # ---------- Options ----------
     @property
@@ -151,12 +155,17 @@ class ConsoEnedisCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             for k, v in (brut.get("pmax") or {}).items()
         }
         lu_le = brut.get("lu_le")
+        self._vides = {
+            ressource: {date.fromisoformat(j) for j in liste}
+            for ressource, liste in (brut.get("vides") or {}).items()
+        }
         return {
             "conso": jours(brut.get("conso")),
             "prod": jours(brut.get("prod")),
             "pmax": pmax,
             "hphc": jours(brut.get("hphc")),
             "plages": brut.get("plages", ""),
+            "options": brut.get("options"),
             "lu_le": dt_util.parse_datetime(lu_le) if lu_le else None,
         }
 
@@ -173,6 +182,8 @@ class ConsoEnedisCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 },
                 "hphc": jours(data["hphc"]),
                 "plages": data.get("plages", ""),
+                "options": data.get("options"),
+                "vides": {r: sorted(j.isoformat() for j in jours_vides) for r, jours_vides in self._vides.items()},
                 "lu_le": data["lu_le"].isoformat() if data.get("lu_le") else None,
             }
         )
@@ -189,13 +200,15 @@ class ConsoEnedisCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return all((self._stats_jusqua.get(sens) or date.min) >= hier for sens in self._sens_stats())
 
     async def _async_update_data(self) -> dict[str, Any]:
-        if not self._charge:
+        demarrage = not self._charge
+        if demarrage:
             self._charge = True
             data = await self._async_charger()
         else:
             data = dict(self.data or {})
 
-        aujourdhui = dt_util.now().date()
+        maintenant = dt_util.now()
+        aujourdhui = maintenant.date()
         hier = aujourdhui - timedelta(days=1)
         plages_txt = self.config_entry.options.get(CONF_PLAGES_HC, "")
         if ete_txt := self.config_entry.options.get(CONF_PLAGES_HC_ETE, ""):
@@ -219,6 +232,15 @@ class ConsoEnedisCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if data.get("lu_le") and self._complet(data, hier):
             return data
 
+        # Redémarrage : si l'on a déjà lu aujourd'hui, ou s'il est trop tôt pour les données
+        # d'hier, on attend la prochaine relecture programmée (sauf si les options ont changé)
+        options = repr(sorted(self.config_entry.options.items()))
+        if demarrage and data.get("lu_le") and data.get("options") == options:
+            deja_lu = dt_util.as_local(data["lu_le"]).date() == aujourdhui
+            if deja_lu or maintenant.hour < HEURE_PUBLICATION:
+                return data
+        data["options"] = options
+
         self._courbes = {}
         try:
             await self._async_lire(data, aujourdhui)
@@ -238,11 +260,11 @@ class ConsoEnedisCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except AuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except ApiError as err:
-            if data.get("lu_le"):
-                # On garde les dernières valeurs connues, la prochaine relecture réessaiera
-                _LOGGER.warning("Relecture Enedis impossible, valeurs précédentes conservées : %s", err)
-                return data
-            raise UpdateFailed(str(err)) from err
+            # On garde les dernières valeurs connues (ou rien au premier démarrage) : la prochaine
+            # relecture programmée réessaiera. Lever une erreur ici ferait réessayer Home Assistant
+            # toutes les minutes environ, contre les règles de Conso API.
+            _LOGGER.warning("Relecture Enedis impossible, valeurs précédentes conservées : %s", err)
+            return data
 
         data["lu_le"] = dt_util.now()
         await self._async_sauver(data)
@@ -250,37 +272,51 @@ class ConsoEnedisCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_lire(self, data: dict[str, Any], aujourdhui: date) -> None:
         # Quotidien : depuis le 1er janvier (ou le 1er du mois dernier s'il est avant)
+        # Au second essai de la journée, on ne redemande pas ce qui est déjà arrivé
+        hier = aujourdhui - timedelta(days=1)
         debut = min(date(aujourdhui.year, 1, 1), premier_du_mois(aujourdhui, -1))
-        conso = quotidien_kwh(await self.client.async_get(CONSO_QUOTIDIENNE, debut, aujourdhui))
-        data["conso"] = {**{j: v for j, v in data["conso"].items() if j >= debut}, **conso}
+        if hier not in data["conso"]:
+            conso = quotidien_kwh(await self.client.async_get(CONSO_QUOTIDIENNE, debut, aujourdhui))
+            data["conso"] = {**{j: v for j, v in data["conso"].items() if j >= debut}, **conso}
 
         if self.production:
-            prod = quotidien_kwh(await self.client.async_get(PROD_QUOTIDIENNE, debut, aujourdhui))
-            data["prod"] = {**{j: v for j, v in data["prod"].items() if j >= debut}, **prod}
+            if hier not in data["prod"]:
+                prod = quotidien_kwh(await self.client.async_get(PROD_QUOTIDIENNE, debut, aujourdhui))
+                data["prod"] = {**{j: v for j, v in data["prod"].items() if j >= debut}, **prod}
         else:
             data["prod"] = {}
 
         # Puissance maximale : les 7 derniers jours suffisent
-        pmax = puissances_max(
-            await self.client.async_get(
-                PUISSANCE_MAX, aujourdhui - timedelta(days=7), aujourdhui, mesuresPas="P1D", grandeurPhysique="PMA"
+        if hier not in data["pmax"]:
+            pmax = puissances_max(
+                await self.client.async_get(
+                    PUISSANCE_MAX,
+                    aujourdhui - timedelta(days=7),
+                    aujourdhui,
+                    mesuresPas="P1D",
+                    grandeurPhysique="PMA",
+                )
             )
-        )
-        limite = aujourdhui - timedelta(days=40)
-        data["pmax"] = {**{j: v for j, v in data["pmax"].items() if j >= limite}, **pmax}
+            limite = aujourdhui - timedelta(days=40)
+            data["pmax"] = {**{j: v for j, v in data["pmax"].items() if j >= limite}, **pmax}
 
         # Heures pleines / creuses : courbe de charge du mois en cours et du mois dernier,
-        # seulement pour les jours manquants ou incomplets
+        # seulement pour les jours manquants ou incomplets. Un jour ancien resté vide ou incomplet
+        # ne changera plus : on ne le redemande pas.
         plages = self.plages_hc
         if not plages:
             data["hphc"] = {}
             return
         debut_hphc = premier_du_mois(aujourdhui, -1)
         data["hphc"] = {j: v for j, v in data["hphc"].items() if j >= debut_hphc}
+        ancien = aujourdhui - timedelta(days=RETARD_MAX_JOURS)
+        vides = self._vides.get(COURBE_CONSO, set())
         a_lire = [
-            debut_hphc + timedelta(days=n)
-            for n in range((aujourdhui - debut_hphc).days)
-            if not journee_complete(data["hphc"].get(debut_hphc + timedelta(days=n), {}))
+            jour
+            for jour in (debut_hphc + timedelta(days=n) for n in range((aujourdhui - debut_hphc).days))
+            if not journee_complete(data["hphc"].get(jour, {}))
+            and jour not in vides
+            and not (jour < ancien and jour in data["hphc"])
         ]
         # Les jours les plus récents d'abord (hier est le plus utile)
         for d1, d2 in sorted(tranches(a_lire, JOURS_PAR_COURBE), reverse=True)[:TRANCHES_MAX]:
@@ -293,9 +329,12 @@ class ConsoEnedisCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Courbe de charge de [d1 ; d2[, sans redemander les jours déjà lus pendant cette relecture."""
         cache = self._courbes.setdefault(ressource, {})
         jours = [d1 + timedelta(days=n) for n in range((d2 - d1).days)]
-        if not all(j in cache for j in jours):
+        vides = self._vides.setdefault(ressource, set())
+        if not all(j in cache or j in vides for j in jours):
             for j in jours:
                 cache[j] = []
             for point in courbe(await self.client.async_get(ressource, d1, d2)):
                 cache.setdefault(point[0].date(), []).append(point)
+            ancien = dt_util.now().date() - timedelta(days=RETARD_MAX_JOURS)
+            vides.update(j for j in jours if j < ancien and not cache[j])
         return [p for j in jours for p in cache.get(j, [])]

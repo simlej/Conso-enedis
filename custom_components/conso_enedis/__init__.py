@@ -11,7 +11,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_change
 
 from .api import ConsoApiClient
-from .const import CONF_PRM, CONF_TOKEN, HEURES_RELECTURE
+from .const import CONF_PRM, CONF_TOKEN, FENETRES_RELECTURE
 from .coordinator import ConsoEnedisConfigEntry, ConsoEnedisCoordinator
 
 PLATFORMS = [Platform.SENSOR]
@@ -24,16 +24,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConsoEnedisConfigEntry) 
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
 
-    # Relectures à heures fixes, à une minute tirée au hasard pour ne pas que toutes les
-    # installations interrogent la passerelle au même instant
-    minute = random.Random(entry.entry_id).randint(0, 59)
+    # Un instant tiré au hasard dans chaque fenêtre, toujours le même pour cette installation,
+    # pour ne pas que toutes interrogent la passerelle en même temps
+    hasard = random.Random(entry.entry_id)
 
     async def _relire(_now: datetime) -> None:
         await coordinator.async_refresh()
 
-    entry.async_on_unload(
-        async_track_time_change(hass, _relire, hour=list(HEURES_RELECTURE), minute=minute, second=0)
-    )
+    for heure, minute, duree in FENETRES_RELECTURE:
+        instant = heure * 60 + minute + hasard.randrange(duree)
+        entry.async_on_unload(
+            async_track_time_change(
+                hass, _relire, hour=instant // 60, minute=instant % 60, second=hasard.randrange(60)
+            )
+        )
     entry.async_on_unload(entry.add_update_listener(_async_options_modifiees))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
