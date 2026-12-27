@@ -15,4 +15,6 @@ jobs:
         with:
           python-version: "3.14"
       - run: pip install -r requirements_test.txt
+      # Home Assistant fige la version de ses dépendances dans ce fichier : sans lui, pip en prend de trop récentes
+      - run: pip install habluetooth -c "$(python -c 'import importlib.util as i; print(i.find_spec("homeassistant").submodule_search_locations[0])')/package_constraints.txt"
       - run: pytest
