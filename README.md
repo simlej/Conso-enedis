@@ -33,7 +33,7 @@ aux particuliers. C'est la même passerelle que l'add-on
   `linky:<PRM>` (consommation) et `linky_prod:<PRM>` (injection), en Wh, **avec les mêmes
   identifiants qu'ha-linky**. L'import reprend exactement là où s'arrête la dernière
   statistique enregistrée : le tableau Énergie et les cartes qui lisent ces statistiques
-  continuent sans rien changer. Au premier import sans historique, 30 jours sont récupérés.
+  continuent sans rien changer. Au premier import sans historique, 7 jours sont récupérés.
 
 ## Capteurs
 
@@ -68,7 +68,7 @@ cette statistique de coût, comme ha-linky :
 
 Chaque demi-heure de la courbe de charge est comptée au prix HP ou HC selon les plages
 d'heures creuses. Si ha-linky écrivait déjà `linky:<PRM>_cost`, la suite reprend là où il
-s'est arrêté ; sinon les 30 derniers jours sont calculés. Un changement de prix ne vaut que
+s'est arrêté ; sinon les jours en mémoire sont calculés. Un changement de prix ne vaut que
 pour les heures écrites ensuite (l'historique garde l'ancien prix, ce qui est voulu).
 Le prix ne comprend pas l'abonnement.
 
@@ -77,12 +77,20 @@ statistiques ont plus de 2 jours de retard, ce qui n'arrive plus.
 
 ## Appels à la passerelle
 
-Selon les conseils de Conso API : **une relecture par jour**, entre 8 h 30 et 10 h, à un instant
-tiré au hasard. S'il manque des données, un seul nouvel essai entre 13 h et 15 h, puis on attend
-le lendemain. Un redémarrage ne provoque pas de nouvel appel si la lecture du jour est faite.
+Conso API demande [une requête par jour et par compteur, 2 à 3 au maximum](https://conso.boris.sh/blocage-ip),
+sous peine de blocage de l'adresse IP. L'intégration s'y tient, avec un plafond de **3 requêtes par jour**
+qu'elle ne dépasse jamais, même après des redémarrages :
 
-Une relecture compte en général 3 requêtes (consommation, puissance maximale, courbe de charge),
-5 avec l'injection. La première, qui remonte plusieurs semaines, en demande une dizaine.
+- **1 requête un jour normal**, entre 8 h 30 et 10 h, à un instant tiré au hasard : la courbe de charge,
+  dont tout le reste est déduit (total du jour, heures pleines et creuses, coût) ;
+- 1 de plus une fois par semaine, pour la puissance maximale ;
+- 1 nouvel essai entre 13 h et 15 h si les données d'hier manquent, puis on attend le lendemain.
+
+L'historique ne remonte donc qu'à 7 jours pour la courbe et le tableau Énergie, et au 1er janvier pour
+les totaux. Avec l'injection, il faut 2 requêtes par jour, et deux jours pour tout récupérer au départ.
+
+Si l'adresse IP est partagée entre plusieurs clients (CGNAT, fréquent en 4G et avec Starlink), un blocage
+peut venir de quelqu'un d'autre.
 
 ## Licence
 

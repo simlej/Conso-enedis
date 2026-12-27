@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
-from homeassistant.components.recorder import get_instance
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
@@ -82,6 +81,17 @@ async def installer(hass, entry, faux):
         await hass.async_block_till_done()
 
 
+async def relire(hass, freezer, faux, instant: str, dernier: date) -> list[str]:
+    """Relecture à cet instant ; retourne les ressources demandées à la passerelle."""
+    faux.dernier = dernier
+    nb = len(faux.appels)
+    freezer.move_to(instant)
+    with patch("custom_components.conso_enedis.api.ConsoApiClient.async_get", new_callable=AsyncMock, side_effect=faux.appel):
+        await hass.config_entries.async_entries(DOMAIN)[0].runtime_data.async_refresh()
+        await hass.async_block_till_done()
+    return [a[0] for a in faux.appels[nb:]]
+
+
 def etat(hass, cle):
     entity_id = er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{PRM}_{cle}")
     return hass.states.get(entity_id) if entity_id else None
@@ -105,16 +115,23 @@ async def test_capteurs(hass, paris):
     assert float(etat(hass, "consommation_mois").state) == 90.0  # 9 jours
     assert float(etat(hass, "consommation_mois_dernier").state) == 310.0  # octobre
     assert float(etat(hass, "consommation_annee").state) == pytest.approx(3130.0)  # 313 jours
-    assert float(etat(hass, "injection_mois").state) == 18.0
-    assert float(etat(hass, "injection_annee").state) == pytest.approx(626.0)
     # 1000 W en continu : 24 kWh par jour, 8 en HC (22h-6h), 16 en HP
     assert float(etat(hass, "heures_creuses_jour").state) == pytest.approx(8.0)
     assert float(etat(hass, "heures_pleines_jour").state) == pytest.approx(16.0)
-    assert float(etat(hass, "heures_creuses_mois").state) == pytest.approx(72.0)
-    pmax = etat(hass, "puissance_max_jour")
-    assert float(pmax.state) == pytest.approx(5.96)
-    assert pmax.attributes["unit_of_measurement"] == "kVA"
-    assert pmax.attributes["heure"] == "19:42"
+    assert float(etat(hass, "heures_creuses_mois").state) == pytest.approx(56.0)  # 7 jours de courbe
+
+    # Le reste arrive les jours suivants, à 3 requêtes par jour au plus
+    assert await relire(hass, paris, faux, "2026-11-11 09:00:00+01:00", date(2026, 11, 10)) == [
+        "courbe_de_charge_consommation", "courbe_de_charge_production", "production_quotidienne"
+    ]
+    assert float(etat(hass, "injection_mois").state) == 20.0
+    assert float(etat(hass, "injection_annee").state) == pytest.approx(628.0)
+    # Le total du jour est déduit de la courbe : 1000 W pendant 24 h
+    assert float(etat(hass, "consommation_jour").state) == pytest.approx(24.0)
+    assert await relire(hass, paris, faux, "2026-11-12 09:00:00+01:00", date(2026, 11, 11)) == [
+        "courbe_de_charge_consommation", "courbe_de_charge_production", "puissance_conso_max_quotidienne"
+    ]
+    assert etat(hass, "puissance_max_jour").attributes["heure"] == "19:42"
 
 
 async def test_sans_production_ni_hc(hass, paris):
@@ -123,15 +140,14 @@ async def test_sans_production_ni_hc(hass, paris):
     assert etat(hass, "injection_jour") is None
     assert etat(hass, "heures_creuses_jour") is None
     ressources = {a[0] for a in faux.appels}
-    assert ressources == {"consommation_quotidienne", "puissance_conso_max_quotidienne"}
+    assert ressources == {"consommation_quotidienne", "courbe_de_charge_consommation"}
 
 
 async def test_pas_de_nouvel_appel_quand_tout_est_la(hass, paris):
     faux = FauxEnedis(date(2026, 11, 9))
-    await installer(hass, entree(), faux)
+    await installer(hass, entree({CONF_PRODUCTION: False, CONF_PLAGES_HC: "22:00-06:00"}), faux)
     nb = len(faux.appels)
-    # Courbe : le mois dernier et ce mois (au plus 5 tranches de 7 jours)
-    assert sum(a[0] == "courbe_de_charge_consommation" for a in faux.appels) == 5
+    assert nb == 2  # avec l'essai du jeton, 3 requêtes le premier jour
 
     with patch("custom_components.conso_enedis.api.ConsoApiClient.async_get", new_callable=AsyncMock, side_effect=faux.appel):
         paris.move_to("2026-11-10 10:30:00+01:00")
@@ -141,19 +157,20 @@ async def test_pas_de_nouvel_appel_quand_tout_est_la(hass, paris):
 
 
 async def test_donnees_en_retard_puis_relecture(hass, paris):
-    faux = FauxEnedis(date(2026, 11, 8))  # Enedis n'a pas encore publié hier
+    faux = FauxEnedis(date(2026, 11, 9))
     await installer(hass, entree({CONF_PRODUCTION: False, CONF_PLAGES_HC: ""}), faux)
-    assert etat(hass, "consommation_jour").attributes["date"] == "2026-11-08"
-
-    faux.dernier = date(2026, 11, 9)
-    with patch("custom_components.conso_enedis.api.ConsoApiClient.async_get", new_callable=AsyncMock, side_effect=faux.appel):
-        paris.move_to("2026-11-10 15:00:00+01:00")
-        async_fire_time_changed(hass)
-        await hass.async_block_till_done()
-        for minute in range(121):
-            async_fire_time_changed(hass, dt_util.parse_datetime("2026-11-10 13:00:00+01:00") + timedelta(minutes=minute))
-            await hass.async_block_till_done()
+    # Le 11 au matin, Enedis n'a pas encore publié le 10
+    matin = await relire(hass, paris, faux, "2026-11-11 09:00:00+01:00", date(2026, 11, 9))
+    assert matin.count("courbe_de_charge_consommation") == 1
     assert etat(hass, "consommation_jour").attributes["date"] == "2026-11-09"
+
+    faux.dernier = date(2026, 11, 10)
+    with patch("custom_components.conso_enedis.api.ConsoApiClient.async_get", new_callable=AsyncMock, side_effect=faux.appel):
+        paris.move_to("2026-11-11 15:00:00+01:00")
+        for minute in range(121):
+            async_fire_time_changed(hass, dt_util.parse_datetime("2026-11-11 13:00:00+01:00") + timedelta(minutes=minute))
+            await hass.async_block_till_done()
+    assert etat(hass, "consommation_jour").attributes["date"] == "2026-11-10"
 
 
 async def test_redemarrage_sans_appel(hass, paris, hass_storage):
@@ -175,6 +192,7 @@ async def test_limite_garde_les_valeurs(hass, paris):
     with patch(
         "custom_components.conso_enedis.api.ConsoApiClient.async_get", side_effect=LimiteAtteinte("trop")
     ):
+        paris.move_to("2026-11-11 09:00:00+01:00")
         coordinator = hass.config_entries.async_entries(DOMAIN)[0].runtime_data
         await coordinator.async_refresh()
         await hass.async_block_till_done()
@@ -243,17 +261,20 @@ async def test_options(hass, paris):
         )
         await hass.async_block_till_done()
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert etat(hass, "injection_jour").state == "2.0"
+    # Répartition recalculée depuis la mémoire, sans nouvelle requête ; l'injection viendra demain
     assert float(etat(hass, "heures_creuses_jour").state) == pytest.approx(8.0)
+    assert len(faux.appels) == 2
+    await relire(hass, paris, faux, "2026-11-11 09:00:00+01:00", date(2026, 11, 10))
+    assert etat(hass, "injection_jour").state == "2.0"
 
 
 async def test_couts(hass, paris):
     options = {CONF_PRODUCTION: False, CONF_PLAGES_HC: "22:00-06:00", "prix_hp": 0.2, "prix_hc": 0.1}
     await installer(hass, entree(options), FauxEnedis(date(2026, 11, 9)))
-    # 16 kWh en HP et 8 kWh en HC par jour ; 9 jours en novembre
+    # 16 kWh en HP et 8 kWh en HC par jour ; 7 jours de courbe
     assert float(etat(hass, "cout_jour").state) == pytest.approx(4.0)
     assert etat(hass, "cout_jour").attributes["unit_of_measurement"] == "EUR"
-    assert float(etat(hass, "cout_mois").state) == pytest.approx(36.0)
+    assert float(etat(hass, "cout_mois").state) == pytest.approx(28.0)
 
 
 async def test_couts_tarif_base_ou_sans_prix(hass, paris):
@@ -267,21 +288,49 @@ async def test_pas_de_capteur_de_cout_sans_prix(hass, paris):
     assert etat(hass, "cout_jour") is None
 
 
-async def test_trois_appels_un_jour_normal(hass, paris):
+async def test_une_requete_un_jour_normal(hass, paris):
     options = {CONF_PRODUCTION: False, CONF_PLAGES_HC: "22:00-06:00", "statistiques": True, "prix_hp": 0.2, "prix_hc": 0.1}
     faux = FauxEnedis(date(2026, 11, 9))
     await installer(hass, entree(options), faux)
-    await get_instance(hass).async_block_till_done()
-    coordinator = hass.config_entries.async_entries(DOMAIN)[0].runtime_data
-    faux.dernier = date(2026, 11, 10)
-    faux.appels.clear()
-    with patch("custom_components.conso_enedis.api.ConsoApiClient.async_get", new_callable=AsyncMock, side_effect=faux.appel):
-        paris.move_to("2026-11-11 09:00:00+01:00")
-        await coordinator.async_refresh()
-        await coordinator.async_refresh()  # second essai : tout est déjà là
-    assert sorted(a[0] for a in faux.appels) == [
-        "consommation_quotidienne", "courbe_de_charge_consommation", "puissance_conso_max_quotidienne"
+    # Le lendemain, la puissance maximale (une fois par semaine) s'ajoute à la courbe
+    assert await relire(hass, paris, faux, "2026-11-11 09:00:00+01:00", date(2026, 11, 10)) == [
+        "courbe_de_charge_consommation", "puissance_conso_max_quotidienne"
     ]
+    assert float(etat(hass, "puissance_max_jour").state) == pytest.approx(5.96)
+    assert etat(hass, "puissance_max_jour").attributes["unit_of_measurement"] == "kVA"
+    assert etat(hass, "puissance_max_jour").attributes["heure"] == "19:42"
+    for jour in range(12, 18):
+        appels = await relire(hass, paris, faux, f"2026-11-{jour} 09:00:00+01:00", date(2026, 11, jour - 1))
+        assert appels == ["courbe_de_charge_consommation"]
+        assert await relire(hass, paris, faux, f"2026-11-{jour} 14:00:00+01:00", date(2026, 11, jour - 1)) == []
+
+
+async def test_jamais_plus_de_trois_requetes_par_jour(hass, paris):
+    # Rien n'est publié, tout est activé, et on insiste : le plafond tient, essai du jeton compris
+    options = {CONF_PRODUCTION: True, CONF_PLAGES_HC: "22:00-06:00", "statistiques": True, "prix_hp": 0.2}
+    faux = FauxEnedis(date(2025, 1, 1))
+    entry = entree(options)
+    await installer(hass, entry, faux)
+    for _ in range(5):
+        await relire(hass, paris, faux, "2026-11-10 14:00:00+01:00", date(2025, 1, 1))
+    assert len(faux.appels) == 2
+    faux.appels.clear()
+    for _ in range(5):
+        await relire(hass, paris, faux, "2026-11-11 09:00:00+01:00", date(2025, 1, 1))
+    assert len(faux.appels) == 3
+
+
+async def test_plafond_tenu_apres_des_redemarrages_en_erreur(hass, paris, hass_storage):
+    entry = entree({CONF_PRODUCTION: False, CONF_PLAGES_HC: ""})
+    entry.add_to_hass(hass)
+    with patch(
+        "custom_components.conso_enedis.api.ConsoApiClient.async_get", side_effect=LimiteAtteinte("trop")
+    ) as appel:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        for _ in range(6):
+            assert await hass.config_entries.async_reload(entry.entry_id)
+            await hass.async_block_till_done()
+    assert appel.call_count == 2
 
 
 async def test_redemarrage_le_meme_jour_sans_donnees_d_hier(hass, paris, hass_storage):
