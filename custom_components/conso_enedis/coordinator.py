@@ -107,6 +107,20 @@ class ConsoEnedisCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Sans plages ou sans prix HC : tout au prix HP (tarif base)
         return (self.plages_hc, prix_hp, prix_hc if prix_hc > 0 and self.plages_hc else prix_hp, self.plages_hc_ete)
 
+    @property
+    def couts(self) -> dict[date, float]:
+        """{jour: €} au prix des options, abonnement non compris ; jours incomplets écartés."""
+        if not self.data or not (cout := self.cout):
+            return {}
+        _plages, prix_hp, prix_hc, _ete = cout
+        if not self.plages_hc:
+            return {j: kwh * prix_hp for j, kwh in self.data["conso"].items()}
+        return {
+            j: v["hp"] * prix_hp + v["hc"] * prix_hc
+            for j, v in self.data["hphc"].items()
+            if journee_complete(v)
+        }
+
     def _sid(self, sens: bool | str) -> str:
         return statistic_id_cout(self.client.prm) if sens == "cout" else statistic_id(self.client.prm, sens)
 

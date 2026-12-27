@@ -116,6 +116,19 @@ def _energie(key: str, calcul, condition=lambda _c: True) -> ConsoEnedisDescript
 
 _PROD = lambda c: c.production
 _HPHC = lambda c: bool(c.plages_hc)
+_COUT = lambda c: c.cout is not None
+
+def _euros(key: str, calcul) -> ConsoEnedisDescription:
+    return ConsoEnedisDescription(
+        key=key,
+        translation_key=key,
+        device_class=SensorDeviceClass.MONETARY,
+        native_unit_of_measurement="EUR",
+        suggested_display_precision=2,
+        calcul=calcul,
+        condition=_COUT,
+    )
+
 
 DESCRIPTIONS: tuple[ConsoEnedisDescription, ...] = (
     _energie("consommation_jour", _jour("conso")),
@@ -130,6 +143,8 @@ DESCRIPTIONS: tuple[ConsoEnedisDescription, ...] = (
     _energie("heures_creuses_jour", _hphc("hc", False), _HPHC),
     _energie("heures_pleines_mois", _hphc("hp", True), _HPHC),
     _energie("heures_creuses_mois", _hphc("hc", True), _HPHC),
+    _euros("cout_jour", _jour("cout")),
+    _euros("cout_mois", _periode("cout", *_MOIS)),
     ConsoEnedisDescription(
         key="puissance_max_jour",
         translation_key="puissance_max_jour",
@@ -180,7 +195,9 @@ class ConsoEnedisSensor(CoordinatorEntity[ConsoEnedisCoordinator], SensorEntity)
         )
 
     def _valeur(self) -> Valeur:
-        return self.entity_description.calcul(self.coordinator.data, dt_util.now().date())
+        return self.entity_description.calcul(
+            {**self.coordinator.data, "cout": self.coordinator.couts}, dt_util.now().date()
+        )
 
     @property
     def native_value(self) -> Any:

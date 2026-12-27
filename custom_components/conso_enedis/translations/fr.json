@@ -93,6 +93,12 @@
       "heures_creuses_mois": {
         "name": "Heures creuses mois"
       },
+      "cout_jour": {
+        "name": "Coût jour"
+      },
+      "cout_mois": {
+        "name": "Coût mois"
+      },
       "puissance_max_jour": {
         "name": "Puissance max jour"
       },

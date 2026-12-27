@@ -244,3 +244,23 @@ async def test_options(hass, paris):
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert etat(hass, "injection_jour").state == "2.0"
     assert float(etat(hass, "heures_creuses_jour").state) == pytest.approx(8.0)
+
+
+async def test_couts(hass, paris):
+    options = {CONF_PRODUCTION: False, CONF_PLAGES_HC: "22:00-06:00", "prix_hp": 0.2, "prix_hc": 0.1}
+    await installer(hass, entree(options), FauxEnedis(date(2026, 11, 9)))
+    # 16 kWh en HP et 8 kWh en HC par jour ; 9 jours en novembre
+    assert float(etat(hass, "cout_jour").state) == pytest.approx(4.0)
+    assert etat(hass, "cout_jour").attributes["unit_of_measurement"] == "EUR"
+    assert float(etat(hass, "cout_mois").state) == pytest.approx(36.0)
+
+
+async def test_couts_tarif_base_ou_sans_prix(hass, paris):
+    options = {CONF_PRODUCTION: False, CONF_PLAGES_HC: "", "prix_hp": 0.2}
+    await installer(hass, entree(options), FauxEnedis(date(2026, 11, 9)))
+    assert float(etat(hass, "cout_jour").state) == pytest.approx(2.0)  # 10 kWh
+
+
+async def test_pas_de_capteur_de_cout_sans_prix(hass, paris):
+    await installer(hass, entree(), FauxEnedis(date(2026, 11, 9)))
+    assert etat(hass, "cout_jour") is None

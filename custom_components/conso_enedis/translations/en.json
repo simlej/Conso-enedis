@@ -93,6 +93,12 @@
       "heures_creuses_mois": {
         "name": "Off-peak hours month"
       },
+      "cout_jour": {
+        "name": "Cost day"
+      },
+      "cout_mois": {
+        "name": "Cost month"
+      },
       "puissance_max_jour": {
         "name": "Max power day"
       },
