@@ -106,5 +106,17 @@
         "name": "Last read"
       }
     }
+  },
+  "services": {
+    "lire_journees": {
+      "name": "Read days",
+      "description": "Returns the last days (consumption, cost, half-hourly curve) and yesterday's month, from memory, without calling Conso API.",
+      "fields": {
+        "jours": {
+          "name": "Days",
+          "description": "Number of days, up to yesterday."
+        }
+      }
+    }
   }
 }

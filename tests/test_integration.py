@@ -343,3 +343,29 @@ async def test_redemarrage_le_meme_jour_sans_donnees_d_hier(hass, paris, hass_st
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     assert len(faux.appels) == nb
+
+
+async def test_service_journees(hass, paris):
+    options = {CONF_PRODUCTION: False, CONF_PLAGES_HC: "22:00-06:00", "prix_hp": 0.2, "prix_hc": 0.1}
+    faux = FauxEnedis(date(2026, 11, 9))
+    await installer(hass, entree(options), faux)
+    nb = len(faux.appels)
+    r = await hass.services.async_call(DOMAIN, "lire_journees", {}, blocking=True, return_response=True)
+    assert len(faux.appels) == nb  # aucune requête
+    assert [j["date"] for j in r["journees"]] == [f"2026-11-0{n}" for n in range(3, 10)]
+    hier = r["journees"][-1]
+    assert (hier["hp"], hier["hc"]) == pytest.approx((16.0, 8.0))
+    assert (hier["cout"], hier["cout_hp"], hier["cout_hc"]) == pytest.approx((4.0, 3.2, 0.8))
+    assert len(hier["courbe"]) == 48
+    assert hier["courbe"][0] == [0, 500.0, True]
+    assert hier["courbe"][12] == [360, 500.0, False]
+    # 9 jours à 10 kWh, dont 7 au coût connu (4 €) : les 2 autres au même prix moyen
+    assert r["mois"] == {"debut": "2026-11-01", "kwh": 90.0, "cout": pytest.approx(36.0), "estime": True}
+
+
+async def test_service_journees_sans_prix_ni_courbe(hass, paris):
+    await installer(hass, entree({CONF_PRODUCTION: False, CONF_PLAGES_HC: ""}), FauxEnedis(date(2025, 1, 1)))
+    r = await hass.services.async_call(DOMAIN, "lire_journees", {"jours": 2}, blocking=True, return_response=True)
+    assert [j["cout"] for j in r["journees"]] == [None, None]
+    assert r["journees"][-1]["courbe"] == []
+    assert r["mois"]["cout"] is None

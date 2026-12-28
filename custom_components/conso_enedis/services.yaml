@@ -1,0 +1,9 @@
+lire_journees:
+  fields:
+    jours:
+      default: 7
+      selector:
+        number:
+          min: 1
+          max: 31
+          mode: box

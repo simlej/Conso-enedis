@@ -106,5 +106,17 @@
         "name": "Dernière lecture"
       }
     }
+  },
+  "services": {
+    "lire_journees": {
+      "name": "Lire les journées",
+      "description": "Retourne les derniers jours (consommation, coût, courbe par demi-heure) et le mois d'hier, depuis la mémoire, sans requête à Conso API.",
+      "fields": {
+        "jours": {
+          "name": "Jours",
+          "description": "Nombre de jours, jusqu'à hier."
+        }
+      }
+    }
   }
 }

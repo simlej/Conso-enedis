@@ -7,7 +7,7 @@ MANUFACTURER = "Enedis"
 MODEL = "Compteur Linky"
 
 API_HOST = "https://conso.boris.sh"
-USER_AGENT = "ha-conso-enedis/0.3.0 (+https://github.com/simlej/Conso-enedis)"
+USER_AGENT = "ha-conso-enedis/0.4.0 (+https://github.com/simlej/Conso-enedis)"
 
 CONF_TOKEN = "token"
 CONF_PRM = "prm"
